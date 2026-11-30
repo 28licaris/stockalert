@@ -39,6 +39,10 @@ instance=$(stack_output "$ENV_NAME" InstanceId)
 ssm_run "$ENV_NAME" "$instance" 600 "schwab-token" <<'EOS'
 set -euo pipefail
 cd /opt/stockalert
+# render_env.sh needs STOCKALERT_ENV / AWS_REGION, which systemd normally supplies
+# from /etc/stockalert.conf; an SSM shell has neither (same pattern as bin/release.sh).
+[[ -f /etc/stockalert.conf ]] || { echo "/etc/stockalert.conf missing — bootstrap.sh did not run" >&2; exit 1; }
+set -a; source /etc/stockalert.conf; set +a
 bin/render_env.sh
 docker compose up -d --force-recreate --wait worker api
 docker compose ps --format '{{.Service}}={{.State}}' | tr '\n' ' '; echo
