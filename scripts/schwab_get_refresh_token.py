@@ -30,7 +30,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import base64
+import gzip
 import os
+import zlib
 
 CLIENT_ID = os.getenv("SCHWAB_CLIENT_ID", "")
 CLIENT_SECRET = os.getenv("SCHWAB_CLIENT_SECRET", "")
@@ -58,6 +60,25 @@ def _parse_code_from_redirect_url(redirect_url: str) -> str | None:
         return None
 
 
+def http_error_text(err: HTTPError) -> str:
+    """Readable body of an HTTPError.
+
+    Schwab sends its error bodies gzip-compressed, which used to crash this
+    script (UnicodeDecodeError on byte 0x8b) and hide the real reason. Decompress
+    when needed and never raise while reporting an error.
+    """
+    try:
+        raw = err.read()
+    except Exception as read_exc:  # noqa: BLE001 — error reporting must not raise
+        return f"<could not read the error body: {read_exc!r}>"
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            pass  # corrupt or truncated gzip; decode the bytes as they are
+    return raw.decode("utf-8", errors="replace")
+
+
 def exchange_code_for_tokens(code: str) -> dict:
     """Exchange authorization code for tokens. Raises on failure.
     Schwab's token endpoint expects client credentials via Basic auth (RFC 6749 2.3.1).
@@ -75,6 +96,7 @@ def exchange_code_for_tokens(code: str) -> dict:
         headers={
             "Content-Type": "application/x-www-form-urlencoded",
             "Authorization": f"Basic {credentials}",
+            "Accept-Encoding": "identity",  # ask for an uncompressed body, so errors are readable
         },
     )
     with urlopen(req, timeout=10) as resp:
@@ -204,7 +226,14 @@ def main() -> None:
     try:
         data = exchange_code_for_tokens(code)
     except HTTPError as e:
-        print(f"Token exchange failed: {e.code} {e.read().decode()}")
+        print(f"Token exchange failed: {e.code} {http_error_text(e)}")
+        if e.code == 400:
+            print()
+            print("A 400 here usually means the authorization code is no longer valid:")
+            print("  - it expires about 30 seconds after you approve on Schwab's page,")
+            print("  - it can be used only once,")
+            print("  - or SCHWAB_CALLBACK_URL differs from the one registered in the Developer Portal.")
+            print("Run the script again and paste the address-bar URL immediately after approving.")
         sys.exit(1)
 
     refresh = data.get("refresh_token")

@@ -101,6 +101,32 @@ Nothing changes on the box until step 4.
    Migrations are not undone; downgrade by hand (`docker compose run --rm --no-deps api alembic downgrade -1`)
    only if the old code cannot run on the new schema.
 
+### Renew the Schwab token (every 7 days)
+
+Schwab's refresh token dies after 7 days and nothing renews it by itself, so live bars, the
+journal and every Schwab REST job stop until you do this. The worker logs
+`session ended reason=token_failed` and `STREAM_STALE` when it has lapsed.
+
+1. **Get a token** (needs `.env` with the Schwab client id/secret/callback and a Poetry env):
+
+   ```bash
+   cd <checkout with your .env> && poetry run python scripts/schwab_get_refresh_token.py
+   ```
+
+   Sign in to Schwab first, approve, then copy the address-bar URL of the "can't be reached"
+   page and paste it **within ~20 seconds**: the code in it expires after about 30 s. A 400
+   from the exchange almost always means it expired; run it again.
+2. **Push it** from a checkout of current `main` (old checkouts have no `scripts/deploy/`):
+
+   ```bash
+   SCHWAB_REFRESH_TOKEN_FILE=<path to the data/.schwab_refresh_token from step 1> \
+     scripts/deploy/push_schwab_token.sh dev --no-auth
+   ```
+
+   Without `--no-auth` it runs step 1 itself, from the checkout it lives in. It ends with `TOKEN OK`.
+3. **Check:** `docker compose logs --since 3m worker | grep -E "streamer LOGIN|ack:"` shows
+   `LOGIN success`, and bars are arriving.
+
 Other deploy actions: `printf '%s' 'value' | scripts/deploy/put_param.sh dev <name>` stores a secret in
 SSM (then release to re-render `.env`), and `scripts/deploy/push_schwab_token.sh dev` renews the Schwab
 refresh token every 7 days. Script details: [`scripts/deploy/README.md`](../../scripts/deploy/README.md).
