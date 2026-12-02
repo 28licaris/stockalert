@@ -214,3 +214,51 @@ def test_duplicate_heavy_source_no_longer_inflates_the_expected_row_count():
     assert verify_coverage([expected_distinct], [rebuilt]) == []
     inflated = CoverageRow(symbol="AAPL", first=first, last=last, rows=5_877_148)
     assert [p.kind for p in verify_coverage([inflated], [rebuilt])] == ["too_few_rows"]  # the old false alarm
+
+
+# ── coverage survives a transient ClickHouse memory spike ─────────────
+
+
+class FlakyCoverageClient(CoverageClient):
+    """Fails the first ``fail_times`` queries, like ClickHouse code 241 under memory pressure."""
+
+    def __init__(self, spans, distinct, fail_times):
+        super().__init__(spans, distinct)
+        self.fail_times = fail_times
+
+    def query(self, sql, parameters=None):
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("Code: 241. DB::Exception: Memory limit (total) exceeded")
+        return super().query(sql, parameters)
+
+
+def _quick_state_client(client):
+    from app.services.lake_integrity.adapters import ClickHouseStateClient
+
+    c = ClickHouseStateClient(client)
+    c.QUERY_BACKOFF_S = 0.0  # no real sleeping in unit tests
+    return c
+
+
+def test_coverage_retries_a_transient_memory_error_and_succeeds(caplog):
+    spans = [("AAPL", datetime(2024, 1, 2), datetime(2024, 1, 3))]
+    client = FlakyCoverageClient(spans, {"AAPL": 7}, fail_times=2)
+
+    with caplog.at_level("WARNING"):
+        rows = _quick_state_client(client).coverage("stocks", "ohlcv_1m")
+
+    assert [(r[0], r[3]) for r in rows] == [("AAPL", 7)]
+    assert sum("retrying" in r.getMessage() for r in caplog.records) == 2  # every retry is logged
+
+
+def test_coverage_gives_up_after_the_bounded_attempts_and_raises():
+    import pytest
+
+    spans = [("AAPL", datetime(2024, 1, 2), datetime(2024, 1, 3))]
+    client = FlakyCoverageClient(spans, {"AAPL": 7}, fail_times=99)
+    c = _quick_state_client(client)
+
+    with pytest.raises(RuntimeError, match="Memory limit"):
+        c.coverage("stocks", "ohlcv_1m")
+    assert client.fail_times == 99 - c.QUERY_ATTEMPTS  # tried exactly QUERY_ATTEMPTS times, no more

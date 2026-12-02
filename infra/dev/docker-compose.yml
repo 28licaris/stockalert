@@ -144,7 +144,7 @@ services:
       - ./clickhouse/config.d/system_logs.xml:/etc/clickhouse-server/config.d/system_logs.xml:ro
     # No host ports: api/worker reach it as clickhouse:8123 on the compose
     # network; the operator uses `docker compose exec clickhouse clickhouse-client`.
-    mem_limit: 3g
+    mem_limit: 3500m   # was 3g: the 01:00 UTC state snapshot hit "Memory limit (total) exceeded" at 2.73 GiB on 2026-12-02
     ulimits:
       nofile:
         soft: 262144
