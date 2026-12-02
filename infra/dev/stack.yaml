@@ -441,6 +441,29 @@ Resources:
       AlarmActions: [!Ref AlertsTopic]
       OKActions: [!Ref AlertsTopic]
 
+  # -- Instance auto-recovery ------------------------------------------------
+  # A failed underlying-host check moves the (EBS-only, Elastic-IP) instance to
+  # healthy hardware by itself and emails the alerts topic; same id, same EIP,
+  # same disk. Without this a host failure waits for a human to notice.
+  AutoRecoverAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub stockalert-${EnvironmentName}-auto-recover
+      AlarmDescription: EC2 system status check failed for 2 minutes; recover the instance onto healthy hardware
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions:
+        - { Name: InstanceId, Value: !Ref Instance }
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsTopic
+        - !Sub arn:aws:automate:${AWS::Region}:ec2:recover
+
   # -- Live-stream watchdog ---------------------------------------------------
   # The worker's StreamService logs `STREAM_STALE` at ERROR when no bar has been
   # delivered for STREAM_STALE_SECONDS during the equities regular session, and

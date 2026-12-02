@@ -190,6 +190,16 @@ research nothing.
   permanently — exactly how the 2026-08→11 options gap became unrecoverable.
 - **Do it in the AWS session.** Where this runs and how it is alerted is a
   deployment question; building it before that means building it twice.
+- **Update 2026-12-02 (AWS audit): still not built, and the gap is bigger than "lags a day".**
+  Lake `equities.schwab_universe` holds **zero** minute rows for the un-streamed symbols outside the
+  one window backfilled by hand (SPY, for example, has rows only for 2026-11-11 from the
+  2026-12-02 manual run; none for 11-09/10/30, 12-01, 12-02). Cause: `nightly_schwab_refresh` finds gaps per
+  DAY, and a day the 300 streamed symbols already populated counts as loaded for everyone — the
+  "gap-detection single-symbol poison" in a new form. The charts still work (the hydration tier fetches on
+  view) but nothing is stored, so SPY, the `XL*` sector ETFs and S–Z have no minute history.
+  **Design to approve:** make the nightly gap detection per (symbol, day) over the Schwab 48-day window and
+  run it for all active symbols with a 0.2 s pacing; log per-symbol outcomes (a symbol error must not look
+  like a successful day). This is the missing "auto-run backfill" for the AWS deployment.
 - **Related and more important than the backfill itself:** the health panel
   must compare *delivered* against *subscribed*. The cap hid for three months
   because `/stream/status` reported 424 subscribed while 131 delivered nothing,
@@ -264,6 +274,31 @@ risk to take on the eve of a deploy. Land it early in the next cycle instead.
   generated path exists, so the URL is compile-checked too. 11 call sites.
 - Keep `fetchJson` only for endpoints genuinely absent from the schema, with a
   comment saying why.
+
+## AWS dev box — cost and operations improvements (audit 2026-12-02)
+Not needed to run the box today; ordered by value. Cost figures are Cost Explorer, last 30 days
+(about $91 total: EC2 compute $45, S3 $29, EBS $15, public IPv4 $3, Route 53 $1, snapshots $2).
+
+- **Compute Savings Plan.** The `t4g.large` runs 24/7 (about $48/month on demand). A 1-year,
+  no-upfront Compute Savings Plan is roughly 25-35% cheaper (about $12-17/month). It is a spend
+  commitment, so it is the operator's decision; wait until `worker-cpu-saturated-credit-surplus` is
+  resolved so the instance size is settled first.
+- **S3 GET requests are $9.6 of the $29 S3 bill** (about 24M GETs/month; storage is $15.7). Find the
+  caller — likely Iceberg metadata/planning reads from the 5-minute `live_lake_writer`, the options
+  upserts and `lake_completeness_guard` — and cache catalog/metadata or lengthen cadences.
+- **AWS Budget.** No budget exists. Add a monthly budget (about $120) with an email alert so a runaway
+  loop or a forgotten instance shows up before the invoice.
+- **Idle devbox volume.** `stockalert-devbox` is stopped but its 100 GB gp3 volume costs about $8/month;
+  snapshot-and-delete it, or shrink it (the dev box root is 23 GB used of 100 GB, so 50 GB would do for
+  new instances).
+- **Alarms that do not exist yet:** Schwab token days-left and REST-auth failure (spec: auth/token
+  automation), `ch_state_snapshot` / nightly job failure (alert on `ingestion_runs.status='error'`), and
+  the paper-pipeline cron not running (already listed above). The Route 53 health check only proves
+  `/health` on the api container; it cannot see a dead stream or a failed nightly.
+- **Multi-day gap healer.** The nightly jobs only look at the previous day, so an outage longer than one
+  night (2026-11-10..30) is not healed by itself. A "heal everything missing in the 48-day window" mode in
+  the nightly (per symbol) would have closed it without a manual backfill.
+- **Confirm the SNS email once** (see `alerts-topic-has-no-subscribers`) before relying on any alarm.
 
 ## Scheduled tasks and the laptop (AWS deployment) - mostly resolved 2026-11-06
 `daily-paper-trade-momentum` is **retired**: the dev box's cron (`infra/dev/cron/stockalert`,
