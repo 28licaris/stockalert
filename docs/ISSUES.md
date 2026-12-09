@@ -74,6 +74,86 @@ increase, etc.) and note what's blocking.
 
 ## Open
 
+### `alerts-topic-has-no-subscribers`
+
+- **Area:** infra
+- **Filed:** 2026-12-02
+- **Status:** open (waiting for the operator to approve re-subscribing and to click the confirmation link)
+- **Symptom:** SNS topic `stockalert-dev-alerts` has 0 confirmed and 0 pending subscriptions
+  (`aws sns get-topic-attributes`), so **no alarm reaches anyone**: `health`, `disk`,
+  `devbox-idle-backstop`, and the new `stream-stale` / `auto-recover` alarms all publish into a void.
+  The stack's email subscription (`AlertEmail` parameter) was never confirmed and a pending
+  confirmation expires after 3 days.
+- **Root cause:** the confirmation email from the first stack create was never clicked.
+- **Suggested fix:** `aws sns subscribe --topic-arn <topic> --protocol email --notification-endpoint <AlertEmail>`
+  and click the link; verify `SubscriptionsConfirmed=1`. Then test with `aws sns publish`.
+
+### `schwab-refresh-token-weekly-manual-renewal`
+
+- **Area:** provider:schwab, ingest, live, infra
+- **Filed:** 2026-12-02
+- **Status:** open (spec approved: `docs/operations/spec_auth_token_automation.md`; not built)
+- **Symptom:** the Schwab refresh token dies every 7 days and nothing renews it. The 2026-11-10 expiry
+  went unnoticed for 20 days: no minute bars from 2026-11-10 20:35 UTC to 2026-11-30 14:50 UTC, every
+  Schwab REST job failing, no alert. The current token (renewed 2026-11-30 ~14:49 UTC) expires about
+  **2026-12-07 14:49 UTC**.
+- **Root cause:** Schwab requires a human consent step each week; the renewal is a laptop script and
+  nothing warns before expiry. Schwab does not offer a way around it.
+- **Suggested fix:** the spec (one-click renewal via a box callback, 48 h/12 h expiry emails). Until it
+  ships, renew weekly: see "Renew the Schwab token" in `docs/operations/dev_environment.md`.
+
+### `ch-state-snapshot-memory-failure`
+
+- **Area:** infra, db
+- **Filed:** 2026-12-02
+- **Status:** fix in review (`fix/ops-hardening`)
+- **Symptom:** the 2026-12-02 01:00 UTC `ch_state_snapshot` run failed on `coverage:ohlcv_1m` with
+  ClickHouse code 241 (`Memory limit (total) exceeded: would use 2.73 GiB`). `latest.json` still
+  points at the 2026-12-01 snapshot (the failed run correctly did not publish), so a restore loses a
+  day, and a repeat leaves the non-rebuildable ClickHouse state (strategies, paper state, universes,
+  journal) without a fresh backup.
+- **Root cause:** per-symbol coverage queries run beside live writers and merges on a ClickHouse
+  capped at 3 GiB (limit 2.73 GiB); a transient spike failed the night. Nothing retried.
+- **Suggested fix:** retry each coverage query (3 attempts, growing pause) and raise the ClickHouse
+  container limit to 3.5 GiB (the box has 7.6 GiB). Needs a release (recreates ClickHouse, ~1 min).
+
+### `worker-cpu-saturated-credit-surplus`
+
+- **Area:** infra, ingest
+- **Filed:** 2026-12-02
+- **Status:** open (needs profiling; cost impact small today)
+- **Symptom:** the worker container sits at about 100% of its 1 vCPU cap (`docker stats`: 99-101%), and
+  the instance CPU average rose from about 11% (2026-11-18..28) to about 55% (2026-11-30, 12-01) once
+  the token was renewed and the jobs resumed. `CPUCreditBalance` is 0 with a surplus-credit balance of
+  about 744, i.e. the t4g.large is running in unlimited mode and paying for it (about $9/month at the
+  current rate, on top of about $48/month for the instance).
+- **Root cause:** unknown — suspect `options_snapshot_refresh` (415 symbols, three Iceberg upserts
+  each, one cycle roughly every 15 minutes) plus the live batcher in one Python process.
+- **Suggested fix:** profile the worker (py-spy), then either lower the snapshot cadence outside the
+  regular session, move the options loop to its own container, or move to a non-burstable instance
+  (m7g.large about $60/month steady). Do not resize before profiling.
+
+### `news-ingest-concurrent-clickhouse-client`
+
+- **Area:** ingest, db
+- **Filed:** 2026-12-02
+- **Status:** open (minor: 3 failures in about 190 runs over 4 days)
+- **Symptom:** `news_ingest` runs fail intermittently with `Attempt to execute concurrent queries within
+  the same session. Please use a separate client instance per thread/process.`
+- **Root cause:** one shared ClickHouse client is used from more than one thread.
+- **Suggested fix:** a client per thread/call in the news path (the same pattern `get_admin_client` uses).
+
+### `external-quotas-anthropic-bls`
+
+- **Area:** ingest, api
+- **Filed:** 2026-12-02
+- **Status:** blocked (account credit / provider quota, not code)
+- **Symptom:** Anthropic credit balance too low (assistant and news enrichment return 400
+  "credit balance is too low"); the BLS API daily request threshold is reached
+  (`econ: BLS fetch failed`). Both degrade gracefully and log at WARNING/ERROR every cycle.
+- **Suggested fix:** top up Anthropic credits; request a higher BLS quota or a registration key and
+  slow the BLS cadence.
+
 ### `futures-stream-bars-stamped-at-arrival`
 
 - **Area:** provider:schwab, live, db

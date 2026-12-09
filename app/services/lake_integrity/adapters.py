@@ -212,8 +212,31 @@ def select_list(columns: list[tuple[str, str]]) -> str:
 class ClickHouseStateClient:
     """ClickHouse access for the state snapshot (Arrow in and out)."""
 
+    # The coverage queries run at 01:00 UTC beside live writers and merges on a
+    # ~2.7 GiB ClickHouse; one of them hit "Memory limit (total) exceeded" on
+    # 2026-12-02 and failed the whole nightly snapshot. The pressure is
+    # transient, so retry a query before giving up on the night.
+    QUERY_ATTEMPTS = 3
+    QUERY_BACKOFF_S = 10.0
+
     def __init__(self, client: Optional[Any] = None) -> None:
         self._client = client
+
+    def _query_retrying(self, sql: str, parameters: Optional[dict] = None) -> Any:
+        """``query`` with bounded retries and a growing pause; re-raises the last error."""
+        for attempt in range(1, self.QUERY_ATTEMPTS + 1):
+            try:
+                return self._c().query(sql, parameters=parameters) if parameters else self._c().query(sql)
+            except Exception as exc:  # noqa: BLE001 - retried, then re-raised below
+                if attempt == self.QUERY_ATTEMPTS:
+                    logger.error("state_snapshot: query failed after %d attempts: %s", attempt, exc)
+                    raise
+                pause = self.QUERY_BACKOFF_S * attempt
+                logger.warning(
+                    "state_snapshot: query attempt %d/%d failed (%s); retrying in %.0fs",
+                    attempt, self.QUERY_ATTEMPTS, str(exc)[:160], pause,
+                )
+                time.sleep(pause)
 
     def _c(self) -> Any:
         if self._client is None:
@@ -257,16 +280,15 @@ class ClickHouseStateClient:
         memory on the dev box (measured: 2.7 GiB limit hit), while one symbol at a time
         peaks around 0.5 GiB (about 160 s for 425 symbols).
         """
-        c = self._c()
-        spans = c.query(
+        spans = self._query_retrying(
             f"SELECT symbol, min(timestamp), max(timestamp) FROM {database}.{table} "
             "GROUP BY symbol ORDER BY symbol"
         ).result_rows
         out: list[tuple[str, datetime, datetime, int]] = []
         for sym, first, last in spans:
-            n = c.query(
+            n = self._query_retrying(
                 f"SELECT uniqExact(timestamp) FROM {database}.{table} WHERE symbol = {{s:String}}",
-                parameters={"s": sym},
+                {"s": sym},
             ).result_rows[0][0]
             out.append((sym, _ensure_utc(first), _ensure_utc(last), int(n)))
         return out
