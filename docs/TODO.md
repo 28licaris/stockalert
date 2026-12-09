@@ -200,6 +200,14 @@ research nothing.
   **Design to approve:** make the nightly gap detection per (symbol, day) over the Schwab 48-day window and
   run it for all active symbols with a 0.2 s pacing; log per-symbol outcomes (a symbol error must not look
   like a successful day). This is the missing "auto-run backfill" for the AWS deployment.
+- **Hand-backfilled 2026-12-02 and 2026-12-09 (one-off, not automated).** Lake and ClickHouse now hold full minute days
+  for all 415 symbols for 2026-11-11..27 (12 sessions), and for the 115 un-streamed symbols also 2026-11-09, 11-10,
+  11-30..12-07, plus 2026-12-08 for everyone. **Still partial for the 300 streamed symbols** (stream was down; the
+  backfill script appends whole days, which would duplicate the rows already stored): 2026-11-09 (before 15:35 ET),
+  11-10 (after 15:35 ET), 11-30 (before 09:50 ET), 12-07 (after 09:52 ET) and 12-09 (before 13:50 ET). **Not covered
+  by anything**: 2026-12-09 for the 115 un-streamed symbols (fill it after the close). Schwab's 48-day window means
+  the oldest of these (2026-11-09) must be filled before about 2026-12-27 or it is gone. The per-(symbol, day, minute)
+  gap healer above would close all of it without manual runs.
 - **Related and more important than the backfill itself:** the health panel
   must compare *delivered* against *subscribed*. The cap hid for three months
   because `/stream/status` reported 424 subscribed while 131 delivered nothing,
